@@ -1,0 +1,60 @@
+func calculate(a: double, b: double, op: string): double {
+    if op == "+" { return a + b }
+    if op == "-" { return a - b }
+    if op == "*" { return a * b }
+    if op == "/" {
+        if b == 0 { return 0 }
+        return a / b
+    }
+    return 0
+}
+
+func main() {
+    mutable running: bool = true
+    mutable status: string = "Ready"
+
+    mutable raw_a: string = ""
+    mutable op: string = ""
+    mutable raw_b: string = ""
+    mutable a: double = 0
+    mutable b: double = 0
+    mutable res: double = 0
+
+    while running {
+        clear()
+        print("==============================")
+        print("     FACode Calculator        ")
+        print("==============================")
+        print("Last:", status)
+        print("------------------------------")
+        print("Operators: +  -  *  /")
+        print("Type 'exit' to quit")
+        print("")
+
+        raw_a = input("First number : ")
+
+        if raw_a == "exit" {
+            running = false
+        } else {
+            op = input("Operator     : ")
+            raw_b = input("Second number: ")
+
+            a = to_number(raw_a)
+            b = to_number(raw_b)
+
+            if op == "/" and b == 0 {
+                status = "Error: Division by zero!"
+            } else {
+                if op == "+" or op == "-" or op == "*" or op == "/" {
+                    res = calculate(a, b, op)
+                    status = raw_a + " " + op + " " + raw_b + " = " + to_string(res)
+                } else {
+                    status = "Error: Unknown operator (" + op + ")"
+                }
+            }
+        }
+    }
+
+    clear()
+    print("Calculator closed.")
+}

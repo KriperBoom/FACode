@@ -1,0 +1,64 @@
+import "io"
+
+func main() {
+    mutable health: int32 = 100
+    mutable has_key: bool = false
+    mutable choice: string = ""
+
+    print("================================")
+    print("       DUNGEON: THE ESCAPE")
+    print("================================")
+    print("You wake up in an ancient dungeon.")
+    print("Your goal is to find the key and escape.")
+    print("")
+
+    print("You see two doors.")
+    print("1 - Left door")
+    print("2 - Right door")
+
+    choice = input("Choose a door: ")
+
+    if choice == "1" {
+        print("You enter a room with an old chest.")
+        print("1 - Open the chest")
+        print("2 - Leave it")
+
+        choice = input("Your choice: ")
+
+        if choice == "1" {
+            print("You found an ancient key!")
+            has_key = true
+        } else {
+            print("You leave the chest behind.")
+        }
+    } else {
+        print("A mysterious guardian appears!")
+        print("1 - Try to escape")
+        print("2 - Talk to the guardian")
+
+        choice = input("Your choice: ")
+
+        if choice == "1" {
+            print("You escape, but lose some health.")
+            health = health - 30
+        } else {
+            print("The guardian gives you a key.")
+            has_key = true
+        }
+    }
+
+    print("")
+    print("You reach the final gate.")
+
+    if has_key == true {
+        print("The key fits!")
+        print("The gate opens.")
+        print("YOU ESCAPED! VICTORY!")
+    } else {
+        print("The gate is locked.")
+        print("You don't have the key.")
+        print("GAME OVER.")
+    }
+
+    print("Thanks for playing!")
+}
