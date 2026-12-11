@@ -1088,29 +1088,67 @@ class Interpreter {
     size_t pos=0;
     struct Variable { Value value; bool constant=false; };
     struct Function { vector<string> params; size_t start=0,end=0; };
-    unordered_map<string,Variable> vars;
+    // Each function call gets its own frame. The root frame stores globals.
+    // This avoids copying the complete variable table on every function call.
+    vector<unordered_map<string,Variable>> scopes{
+        unordered_map<string,Variable>{}
+    };
     unordered_map<string,Function> funcs;
     mt19937 rng{random_device{}()};
 
-    string peek() const { return tokens[min(pos,tokens.size()-1)].text; }
-    int line() const { return tokens[min(pos,tokens.size()-1)].line; }
-    string advance() { string s=peek(); if(pos+1<tokens.size())++pos; return s; }
+    // Lexer always appends <EOF>, and parser positions never pass that token.
+    // Returning references avoids allocating/copying token strings on every peek.
+    const string& peek() const { return tokens[pos].text; }
+    int line() const { return tokens[pos].line; }
+    const string& advance() {
+        const string& s = tokens[pos].text;
+        if (pos + 1 < tokens.size()) ++pos;
+        return s;
+    }
     bool match(const string& s) { if(peek()==s){advance();return true;}return false; }
     void expect(const string& s) {
         if(!match(s)) throw runtime_error("Line "+to_string(line())+
             ": expected '"+s+"', got '"+peek()+"'");
     }
     void semicolons(){while(match(";")){}}
-    Value variable(const string& n) {
-        auto i=vars.find(n);
-        if(i==vars.end())throw runtime_error("Unknown variable: "+n);
-        return i->second.value;
+    bool hasVariable(const string& name) const {
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            if (scope->find(name) != scope->end()) return true;
+        }
+        return false;
     }
-    void assign(const string& n,Value v) {
-        auto i=vars.find(n);
-        if(i==vars.end())throw runtime_error("Unknown variable: "+n);
-        if(i->second.constant)throw runtime_error("Cannot change fixed variable: "+n);
-        i->second.value=move(v);
+
+    Value variable(const string& name) {
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            auto found = scope->find(name);
+            if (found != scope->end()) return found->second.value;
+        }
+        throw runtime_error("Unknown variable: " + name);
+    }
+
+    void assign(const string& name, Value value) {
+        auto& current = scopes.back();
+        auto local = current.find(name);
+        if (local != current.end()) {
+            if (local->second.constant)
+                throw runtime_error("Cannot change fixed variable: " + name);
+            local->second.value = move(value);
+            return;
+        }
+
+        // Function calls historically worked on a temporary copy of all vars.
+        // Shadow a parent variable in this frame to preserve that behaviour,
+        // without copying unrelated variables.
+        for (size_t i = scopes.size() - 1; i > 0; --i) {
+            auto parent = scopes[i - 1].find(name);
+            if (parent != scopes[i - 1].end()) {
+                if (parent->second.constant)
+                    throw runtime_error("Cannot change fixed variable: " + name);
+                current.emplace(name, Variable{move(value), false});
+                return;
+            }
+        }
+        throw runtime_error("Unknown variable: " + name);
     }
     int precedence(const string& op) const {
         if(op=="or"||op=="||")return 1;
@@ -1218,19 +1256,31 @@ class Interpreter {
         throw runtime_error("Unknown function: "+name);
     }
 
-    Value call(const string& name,vector<Value> args) {
-        auto it=funcs.find(name);
-        if(it==funcs.end())return builtin(name,args);
-        const Function fn=it->second;
-        if(args.size()!=fn.params.size())
-            throw runtime_error("Function '"+name+"' expects "+to_string(fn.params.size())+" argument(s)");
-        auto saved=vars;
-        for(size_t i=0;i<args.size();++i)vars[fn.params[i]]={args[i],false};
+    Value call(const string& name, vector<Value> args) {
+        auto it = funcs.find(name);
+        if (it == funcs.end()) return builtin(name, args);
+
+        const Function& fn = it->second;
+        if (args.size() != fn.params.size())
+            throw runtime_error("Function '" + name + "' expects " +
+                to_string(fn.params.size()) + " argument(s)");
+
+        scopes.emplace_back();
+        for (size_t i = 0; i < args.size(); ++i)
+            scopes.back().emplace(fn.params[i], Variable{move(args[i]), false});
+
         Value result;
-        try { execute(fn.start,fn.end); }
-        catch(const ReturnException& r){result=r.value;}
-        catch(...){vars=move(saved);throw;}
-        vars=move(saved);
+        try {
+            execute(fn.start, fn.end);
+        }
+        catch (const ReturnException& r) {
+            result = r.value;
+        }
+        catch (...) {
+            scopes.pop_back();
+            throw;
+        }
+        scopes.pop_back();
         return result;
     }
 
@@ -1334,12 +1384,12 @@ class Interpreter {
             if(match(":"))type=advance();
             Value v;
             if(match("="))v=expression();
-            if(vars.count(name))throw runtime_error("Variable already exists: "+name);
+            if(hasVariable(name))throw runtime_error("Variable already exists: "+name);
             if(type=="string"&&!holds_alternative<string>(v))v=valueToString(v);
             if((type=="int32"||type=="int64"||type=="float"||type=="double")&&!holds_alternative<monostate>(v))
                 v=toNumber(v);
             if(type=="bool"&&!holds_alternative<monostate>(v))v=truthy(v);
-            vars[name]={v,kind=="fixed"};
+            scopes.back()[name]={move(v),kind=="fixed"};
             return;
         }
 
@@ -1356,20 +1406,32 @@ class Interpreter {
         }
 
         if(match("while")) {
-            size_t condStart=pos;
-            Value cond=expression();
-            size_t condEnd=pos;
-            auto body=readBlock();
-            vector<Token> condTokens(tokens.begin()+condStart,tokens.begin()+condEnd);
-            int iterations=0;
-            while(truthy(cond)) {
-                if(++iterations>100000)throw runtime_error("Loop iteration limit exceeded");
-                execute(body.first,body.second);
-                auto old=move(tokens);size_t oldPos=pos;
-                tokens=condTokens;tokens.push_back({"<EOF>",condTokens.empty()?1:condTokens.back().line});pos=0;
-                try {cond=expression();}
-                catch(...) {tokens=move(old);pos=oldPos;throw;}
-                tokens=move(old);pos=oldPos;
+            const size_t condStart = pos;
+            Value cond = expression();
+            const size_t condEnd = pos;
+            const auto body = readBlock();
+            const size_t afterBody = pos;
+            int iterations = 0;
+
+            while (truthy(cond)) {
+                if (++iterations > 100000)
+                    throw runtime_error("Loop iteration limit exceeded");
+
+                execute(body.first, body.second);
+
+                // Re-evaluate the original condition in-place. No token vector
+                // allocation, copying, moving, or temporary EOF token is needed.
+                pos = condStart;
+                try {
+                    cond = expression();
+                    if (pos != condEnd)
+                        throw runtime_error("Invalid while condition");
+                }
+                catch (...) {
+                    pos = afterBody;
+                    throw;
+                }
+                pos = afterBody;
             }
             return;
         }
